@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>3D AK-47 — Procedural Three.js</title>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #000;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+  }
+  canvas:active {
+    cursor: grabbing;
+  }
+  .caption {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 5.5vh;
+    margin: 0;
+    padding: 0 16px;
+    text-align: center;
+    color: #ffd996;
+    font: 600 clamp(24px, 5vw, 48px)/1.15 'Cinzel', serif;
+    letter-spacing: 0.14em;
+    text-shadow: 0 0 18px rgba(226, 160, 45, 0.65);
+    pointer-events: none;
+  }
+  .sub {
+    display: block;
+    margin-top: 6px;
+    font: 400 clamp(11px, 2vw, 13px)/1.4 'JetBrains Mono', monospace;
+    letter-spacing: 0.22em;
+    color: #9e9589;
+    text-shadow: none;
+  }
+  .hud {
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    display: flex;
+    gap: 8px;
+    z-index: 10;
+  }
+  .btn {
+    background: rgba(24, 24, 27, 0.78);
+    color: #e5c687;
+    border: 1px solid rgba(229, 198, 135, 0.32);
+    border-radius: 999px;
+    padding: 8px 14px;
+    font: 600 12px 'JetBrains Mono', monospace;
+    cursor: pointer;
+    backdrop-filter: blur(6px);
+    transition: background 0.2s, border-color 0.2s, transform 0.15s;
+  }
+  .btn:hover {
+    background: rgba(45, 40, 30, 0.92);
+    border-color: #ffd996;
+  }
+  .btn:active {
+    transform: scale(0.96);
+  }
+</style>
+</head>
+<body>
+<div class="hud">
+  <button type="button" class="btn" id="explodeBtn">EXPLODE VIEW</button>
+  <button type="button" class="btn" id="resetBtn">RESET</button>
+</div>
+
+<h1 class="caption">
+  AK-47
+  <span class="sub">7.62×39MM · DRAG TO ROTATE · SCROLL TO ZOOM</span>
+</h1>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+window.onload = function () {
+  try {
+    const V = (x, y, z) => new THREE.Vector3(x, y, z);
+    const C = (h) => new THREE.Color(h);
+    const rand = (a, b) => a + Math.random() * (b - a);
+
+    /* ---------- Scene, Camera & Renderer ---------- */
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 100);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    document.body.appendChild(renderer.domElement);
+
+    /* Studio lighting matching the high-contrast dark showcase aesthetic */
+    scene.add(new THREE.HemisphereLight(0xfff4e0, 0x1e2229, 0.9));
+
+    const keyLight = new THREE.DirectionalLight(0xfff0d4, 0.95);
+    keyLight.position.set(-2.5, 4.5, 5.5);
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0x7aa4d6, 0.55);
+    rimLight.position.set(3.5, -2.5, -4.5);
+    scene.add(rimLight);
+
+    const rifle = new THREE.Group();
+    rifle.position.y = 0.25;
+    scene.add(rifle);
+
+    /* Shared vertex-colored materials for matte steel, gloss highlights, and walnut wood */
+    const steelMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      metalness: 0.72,
+      roughness: 0.34,
+      side: THREE.DoubleSide
+    });
+    const woodMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      metalness: 0.08,
+      roughness: 0.52,
+      side: THREE.DoubleSide
+    });
+
+    /* ---------- Procedural Geometry Helpers ---------- */
+    /**
+     * Builds a closed 3D tube/lofted surface from cross-section(u, angle)
+     * and procedural vertex color paint(u, angle, normalY).
+     */
+    function loft(shape, paint, mat, parent, segU = 44, segV = 28) {
+      const g = new THREE.PlaneGeometry(1, 1, segV, segU);
+      const p = g.attributes.position;
+      const uv = g.attributes.uv;
+      const colors = [];
+
+      for (let i = 0; i < p.count; i++) {
+        const u = uv.getY(i);
+        const a = uv.getX(i) * Math.PI * 2;
+        const q = shape(u, a);
+        p.setXYZ(i, q.x, q.y, q.z);
+        const c = paint(u, a, q);
+        colors.push(c.r, c.g, c.b);
+      }
+      g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      g.computeVertexNormals();
+      const mesh = new THREE.Mesh(g, mat);
+      parent.add(mesh);
+      return mesh;
+    }
+
+    /**
+     * Paints a BoxGeometry or CylinderGeometry with directional vertex shading.
+     */
+    function paintGeo(geo, colorFn) {
+      const p = geo.attributes.position;
+      const colors = [];
+      for (let i = 0; i < p.count; i++) {
+        const c = colorFn(p.getX(i), p.getY(i), p.getZ(i));
+        colors.push(c.r, c.g, c.b);
+      }
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      return geo;
+    }
+
+    function addPart(geo, mat, parent, pos = [0, 0, 0], rot = [0, 0, 0]) {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(...pos);
+      m.rotation.set(...rot);
+      parent.add(m);
+      return m;
+    }
+
+    /* Color palettes */
+    const steelShade = (y, z, edge = 0) => {
+      const base = C('#272b30').lerp(C('#586069'), Math.max(0, y * 1.4 + 0.45));
+      return base.lerp(C('#9aa4b0'), Math.min(1, Math.abs(z) * 1.8 + edge));
+    };
+
+    const woodShade = (u, a, q) => {
+      const grain = Math.sin(u * 38 + Math.sin(a * 3 + q.y * 14) * 2.2) * 0.5 + 0.5;
+      const warm = C('#6b2d12').lerp(C('#c97336'), grain * 0.78 + 0.15);
+      return warm.lerp(C('#3d1607'), Math.pow(Math.sin(a), 2) * 0.25);
+    };
+
+    /* Track modular groups for smooth intro "bloom" and exploded view */
+    const modules = [];
+    function makeModule(name, restPos, startOffset, explodeOffset) {
+      const g = new THREE.Group();
+      g.position.copy(restPos);
+      rifle.add(g);
+      modules.push({ name, g, rest: restPos.clone(), startOffset, explodeOffset });
+      return g;
+    }
+
+    /* ---------- 1. Wooden Buttstock ---------- */
+    const stockGrp = makeModule('stock', V(-1.45, 0.02, 0), V(-1.8, -0.35, 0), V(-0.95, -0.1, 0));
+    loft(
+      (u, a) => {
+        // u = 0 at receiver tang, u = 1 at buttplate
+        const x = -u * 1.72;
+        const dropY = -0.04 - Math.pow(u, 1.35) * 0.34;
+        const halfH = 0.15 + Math.pow(u, 0.85) * 0.24;
+        const halfW = 0.085 + Math.sin(Math.PI * Math.min(1, u * 1.1)) * 0.032;
+        // Rounded rectangular superellipse cross-section
+        const cy = Math.sin(a);
+        const cz = Math.cos(a);
+        const sy = Math.sign(cy) * Math.pow(Math.abs(cy), 0.65) * halfH;
+        const sz = Math.sign(cz) * Math.pow(Math.abs(cz), 0.65) * halfW;
+        return V(x, dropY + sy, sz);
+      },
+      woodShade,
+      woodMat,
+      stockGrp,
+      40,
+      28
+    );
+    // Steel buttplate cap
+    addPart(
+      paintGeo(new THREE.BoxGeometry(0.05, 0.76, 0.18), (x, y, z) => steelShade(y, z, 0.15)),
+      steelMat,
+      stockGrp,
+      [-1.72, -0.38, 0],
+      [0, 0, 0.14]
+    );
+
+    /* ---------- 2. Stamped Steel Receiver & Ribbed Dust Cover ---------- */
+    const recvGrp = makeModule('receiver', V(-0.45, 0.05, 0), V(0, 0.4, 0), V(0, 0, 0));
+
+    // Lower stamped receiver box
+    addPart(
+      paintGeo(new THREE.BoxGeometry(2.05, 0.34, 0.21), (x, y, z) => steelShade(y, z, 0.05)),
+      steelMat,
+      recvGrp,
+      [0, -0.04, 0]
+    );
+
+    // Ribbed top receiver dust cover (parametric arch)
+    loft(
+      (u, a) => {
+        const x = -1.0 + u * 1.98;
+        const rib = Math.sin(u * Math.PI * 12) * 0.007 * (u > 0.12 && u < 0.88 ? 1 : 0);
+        const arch = Math.sin(a);
+        const radZ = 0.104;
+        const radY = arch > 0 ? 0.145 + rib : 0.01;
+        return V(x, 0.12 + arch * radY, Math.cos(a) * radZ);
+      },
+      (u, a, q) => steelShade(q.y, q.z, 0.18),
+      steelMat,
+      recvGrp,
+      48,
+      24
+    );
+
+    // Bolt carrier & charging handle on right side
+    addPart(
+      paintGeo(new THREE.BoxGeometry(0.62, 0.08, 0.04), (x, y, z) => C('#9ca6b2').lerp(C('#eef3f8'), 0.4)),
+      steelMat,
+      recvGrp,
+      [0.36, 0.11, 0.115]
+    );
+    addPart(
+      paintGeo(new THREE.CylinderGeometry(0.022, 0.028, 0.12, 12), () => C('#b8c2ce')),
+      steelMat,
+      recvGrp,
+      [0.45, 0.11, 0.16],
+      [Math.PI / 2, 0, 0.25]
+    );
+
+    // Fire selector lever
+    addPart(
+      paintGeo(new THREE.BoxGeometry(0.58, 0.035, 0.018), () => C('#485058')),
+      steelMat,
+      recvGrp,
+      [-0.28, 0.02, 0.114],
+      [0, 0, -0.14]
+    );
+
+    // Trigger guard & curved trigger
+    addPart(
+      paintGeo(new THREE.TorusGeometry(0.13, 0.014, 8, 20, Math.PI * 1.15), () => C('#3c424a')),
+      steelMat,
+      recvGrp,
+      [-0.36, -0.21, 0],
+      [0, 0, Math.PI]
+    );
+    addPart(
+      paintGeo(new THREE.BoxGeometry(0.025, 0.12, 0.02), () => C('#8c96a2')),
+      steelMat,
+      recvGrp,
+      [-0.38, -0.24, 0],
+      [0, 0, -0.35]
+    );
+
+    /* ---------- 3. Pistol Grip ---------- */
+    const gripGrp = makeModule('grip', V(-0.74, -0.44, 0), V(-0.4, -1.5, 0), V(-0.15, -0.75, 0));
+    loft(
+      (u, a) => {
+        const y = -u * 0.62;
+        const x = -u * 0.24 + Math.sin(u * Math.PI) * 0.03;
+        const hw = 0.085 + Math.sin(u * Math.PI * 0.8) * 0.015;
+        const hl = 0.14 + u * 0.035;
+        const cy = Math.sin(a);
+        const cz = Math.cos(a);
+        return V(
+          x + Math.sign(cy) * Math.pow(Math.abs(cy), 0.7) * hl,
+          y,
+          Math.sign(cz) * Math.pow(Math.abs(cz), 0.7) * hw
+        );
+      },
+      (u, a, q) => {
+        // Bakelite / dark walnut checkered grip pattern
+        const check = ((Math.floor(u * 26) + Math.floor((a / Math.PI) * 14)) % 2) * 0.14;
+        return C('#54210d').lerp(C('#9c4a1e'), 0.45 + check);
+      },
+      woodMat,
+      gripGrp,
+      28,
+      24
+    );
+
+    /* ---------- 4. Iconic Curved 30-Round Magazine ("Banana Clip") ---------- */
+    const magGrp = makeModule('mag', V(0.16, -0.2, 0), V(0.3, -1.9, 0), V(0.22, -0.95, 0));
+    loft(
+      (u, a) => {
+        // Swept circular arc downward and forward
+        const theta = u * 0.68;
+        const R = 1.65;
+        const cx = (1 - Math.cos(theta)) * R;
+        const cy = -Math.sin(theta) * R;
+        const tx = Math.sin(theta);
+        const ty = -Math.cos(theta);
+        const nx = -ty;
+        const ny = tx;
+
+        // Stamped vertical reinforcing ribs along the magazine sides
+        const rib = Math.sin(u * Math.PI * 14) * 0.008 * (u > 0.12 && u < 0.9 ? 1 : 0);
+        const halfDepth = 0.21;
+        const halfThick = 0.082 + rib;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        const lx = Math.sign(ca) * Math.pow(Math.abs(ca), 0.6) * halfDepth;
+        const lz = Math.sign(sa) * Math.pow(Math.abs(sa), 0.6) * halfThick;
+
+        return V(cx + nx * lx, cy + ny * lx, lz);
+      },
+      (u, a, q) => steelShade(q.y * 0.4 + 0.2, q.z, 0.1),
+      steelMat,
+      magGrp,
+      44,
+      26
+    );
+
+    /* ---------- 5. Wooden Handguard & Upper Gas Tube ---------- */
+    const hgGrp = makeModule('handguard', V(1.18, 0.06, 0), V(0.6, 1.3, 0), V(0.45, 0.48, 0));
+
+    // Lower wooden handguard with finger swell
+    loft(
+      (u, a) => {
+        const x = u * 1.15;
+        const swell = Math.sin(u * Math.PI);
+        const rx = 0.115 + swell * 0.022;
+        const rz = 0.105 + swell * 0.025;
+        return V(x, -0.02 + Math.sin(a) * rx, Math.cos(a) * rz);
+      },
+      woodShade,
+      woodMat,
+      hgGrp,
+      30,
+      24
+    );
+
+    // Upper wooden gas-tube handguard
+    loft(
+      (u, a) => {
+        const x = 0.04 + u * 1.06;
+        const swell = Math.sin(u * Math.PI);
+        const r = 0.072 + swell * 0.012;
+        return V(x, 0.145 + Math.sin(a) * r, Math.cos(a) * r);
+      },
+      woodShade,
+      woodMat,
+      hgGrp,
+      26,
+      20
+    );
+
+    // Steel front & rear handguard retainer bands
+    [0.02, 1.13].forEach((bx) => {
+      addPart(
+        paintGeo(new THREE.CylinderGeometry(0.115, 0.115, 0.06, 20), (x, y, z) => steelShade(y, z, 0.2)),
+        steelMat,
+        hgGrp,
+        [bx, 0.04, 0],
+        [0, 0, Math.PI / 2]
+      );
+    });
+
+    /* ---------- 6. Barrel, Gas Block, Front Sight & Slant Muzzle Brake ---------- */
+    const barrelGrp = makeModule('barrel', V(0.6, 0.02, 0), V(2.4, 0.2, 0), V(1.15, 0.05, 0));
+
+    // Main heavy barrel
+    addPart(
+      paintGeo(new THREE.CylinderGeometry(0.046, 0.058, 2.75, 20), (x, y, z) => steelShade(z, y, 0.22)),
+      steelMat,
+      barrelGrp,
+      [1.35, 0.02, 0],
+      [0, 0, Math.PI / 2]
+    );
+
+    // Upper steel gas tube extending to gas block
+    addPart(
+      paintGeo(new THREE.CylinderGeometry(0.042, 0.046, 1.82, 16), (x, y, z) => steelShade(z, y, 0.18)),
+      steelMat,
+      barrelGrp,
+      [0.9, 0.16, 0],
+      [0, 0, Math.PI / 2]
+    );
+
+    // Under-barrel steel cleaning rod
+    addPart(
+      paintGeo(new THREE.CylinderGeometry(0.013, 0.013, 2.45, 10), () => C('#7c8590')),
+      steelMat,
+      barrelGrp,
+      [1.32, -0.055, 0],
+      [0, 0, Math.PI / 2]
+    );
+
+    // 45-degree angled Gas Block
+    addPart(
+      paintGeo(new THREE.BoxGeometry(0.16, 0.2, 0.095), (x, y, z) => steelShade(y, z, 0.14)),
+      steelMat,
+      barrelGrp,
+      [1.82, 0.09, 0],
+      [0, 0, -0.36]
+    );
+
+    // Iconic Hooded Front Sight Base & Post
+    addPart(
+      paintGeo(new THREE.BoxGeometry(0.14, 0.24, 0.085), (x, y, z) => steelShade(y, z, 0.15)),
+      steelMat,
+      barrelGrp,
+      [2.46, 0.12, 0],
+      [0, 0, -0.14]
+    );
+    addPart(
+      paintGeo(new THREE.TorusGeometry(0.055, 0.012, 8, 20), () => C('#909aa6')),
+      steelMat,
+      barrelGrp,
+      [2.46, 0.27, 0],
+      [0, Math.PI / 2, 0]
+    );
+    addPart(
+      paintGeo(new THREE.CylinderGeometry(0.008, 0.008, 0.06, 8), () => C('#ffd996')),
+      steelMat,
+      barrelGrp,
+      [2.46, 0.25, 0]
+    );
+
+    // Classic AKM Slant Muzzle Compensator
+    addPart(
+      paintGeo(new THREE.CylinderGeometry(0.056, 0.056, 0.22, 18), (x, y, z) => steelShade(z, y, 0.28)),
+      steelMat,
+      barrelGrp,
+      [2.82, 0.02, 0],
+      [0, 0, Math.PI / 2]
+    );
+
+    /* ---------- 7. Ambient Golden Studio Particles (Matching Original Aesthetic) ---------- */
+    const sparkCount = 420;
+    const sparkPos = [];
+    const sparkCol = [];
+    for (let i = 0; i < sparkCount; i++) {
+      sparkPos.push(rand(-3.4, 3.6), rand(-1.3, 1.1), rand(-0.9, 0.9));
+      const c = C('#ffd996').lerp(C('#c97336'), Math.random());
+      sparkCol.push(c.r, c.g, c.b);
+    }
+    const sparkGeo = new THREE.BufferGeometry();
+    sparkGeo.setAttribute('position', new THREE.Float32BufferAttribute(sparkPos, 3));
+    sparkGeo.setAttribute('color', new THREE.Float32BufferAttribute(sparkCol, 3));
+    const sparks = new THREE.Points(
+      sparkGeo,
+      new THREE.PointsMaterial({
+        size: 0.026,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.65,
+        depthWrite: false
+      })
+    );
+    rifle.add(sparks);
+
+    /* ---------- Responsive Resize & Camera Framing ---------- */
+    let zoom = 1.0;
+    function resize() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      renderer.setSize(w, h);
+      camera.aspect = w / h;
+      const baseDist = Math.max(6.8, 5.6 / camera.aspect);
+      camera.position.set(0.2, 0.25, baseDist * zoom);
+      camera.lookAt(0.15, -0.05, 0);
+      camera.updateProjectionMatrix();
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    /* ---------- Pointer / Touch Orbit & Zoom Controls ---------- */
+    let drag = null;
+    let yaw = 0.22;
+    let pitch = 0.06;
+    const el = renderer.domElement;
+
+    el.addEventListener('pointerdown', (e) => {
+      drag = { x: e.clientX, y: e.clientY };
+      el.setPointerCapture(e.pointerId);
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      yaw += (e.clientX - drag.x) * 0.008;
+      pitch = Math.max(-0.65, Math.min(0.65, pitch + (e.clientY - drag.y) * 0.006));
+      drag = { x: e.clientX, y: e.clientY };
+    });
+    const endDrag = () => { drag = null; };
+    el.addEventListener('pointerup', endDrag);
+    el.addEventListener('pointercancel', endDrag);
+
+    el.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      zoom = Math.max(0.55, Math.min(1.65, zoom + e.deltaY * 0.0008));
+      resize();
+    }, { passive: false });
+
+    /* ---------- Exploded View & Reset Buttons ---------- */
+    let exploded = false;
+    let explodeMix = 0;
+    const explodeBtn = document.getElementById('explodeBtn');
+    const resetBtn = document.getElementById('resetBtn');
+
+    function toggleExplode() {
+      exploded = !exploded;
+      explodeBtn.textContent = exploded ? 'ASSEMBLE' : 'EXPLODE VIEW';
+    }
+    explodeBtn.addEventListener('click', toggleExplode);
+    resetBtn.addEventListener('click', () => {
+      yaw = 0.22;
+      pitch = 0.06;
+      zoom = 1.0;
+      exploded = false;
+      explodeBtn.textContent = 'EXPLODE VIEW';
+      resize();
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        toggleExplode();
+      }
+    });
+
+    /* ---------- Smooth Assembly "Bloom" & Render Loop ---------- */
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    renderer.setAnimationLoop((ms) => {
+      const t = ms / 1000;
+
+      // Smoothly interpolate exploded view factor
+      const targetExplode = exploded ? 1 : 0;
+      explodeMix += (targetExplode - explodeMix) * (still ? 1 : 0.08);
+
+      // Intro assembly animation (analogous to flower bloom)
+      modules.forEach(({ g, rest, startOffset, explodeOffset }, idx) => {
+        const delay = idx * 0.14;
+        const raw = still ? 1 : Math.min(1, Math.max(0, (t - delay) / 1.35));
+        const ease = raw * raw * (3 - 2 * raw);
+        const intro = 1 - ease;
+
+        g.position.set(
+          rest.x + startOffset.x * intro + explodeOffset.x * explodeMix,
+          rest.y + startOffset.y * intro + explodeOffset.y * explodeMix,
+          rest.z + startOffset.z * intro + explodeOffset.z * explodeMix
+        );
+      });
+
+      rifle.rotation.y = yaw + (still || drag ? 0 : Math.sin(t * 0.55) * 0.22);
+      rifle.rotation.x = pitch;
+      sparks.rotation.y = still ? 0 : t * 0.06;
+
+      renderer.render(scene, camera);
+    });
+  } catch (err) {
+    console.error('3D scene initialization error:', err);
+  }
+};
+</script>
+</body>
+</html>
